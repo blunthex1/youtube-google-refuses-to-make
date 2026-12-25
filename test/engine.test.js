@@ -268,6 +268,92 @@ test('Shorts blocker hides Shorts shelves, cards and the sidebar entry when enab
   filter.stop();
 });
 
+test('starts when the page has no <html> yet, as happens in the app', async () => {
+  const dom = new JSDOM('', { url: 'https://www.youtube.com/' });
+  const doc = dom.window.document;
+  doc.documentElement.remove();
+  const filter = createFilter({ storage: memoryStorage(), doc, win: dom.window, debounceMs: 5, appOnly: true });
+  await filter.init();
+  const html = doc.createElement('html');
+  html.innerHTML = `<body>${playablesShelf}</body>`;
+  doc.append(html);
+  await tick();
+  assert.ok(doc.querySelector('#games[data-aif-games]'), 'the page is still being watched');
+  filter.stop();
+});
+
+/** The app on a video page, with a clock the test moves by hand and page reloads counted. */
+async function openVideo(body) {
+  const url = 'https://www.youtube.com/watch?v=abcdefghijk';
+  const dom = new JSDOM(`<!doctype html><html><body>${body}</body></html>`, { url, pretendToBeVisual: true });
+  const doc = dom.window.document;
+  let now = 0;
+  let timers = [];
+  const page = { doc, reloads: 0 };
+  const win = {
+    document: doc,
+    sessionStorage: dom.window.sessionStorage,
+    MutationObserver: dom.window.MutationObserver,
+    location: { href: url, pathname: '/watch', search: '?v=abcdefghijk', reload: () => page.reloads++ },
+    setTimeout: (fn, ms = 0, ...args) => {
+      const timer = { at: now + ms, run: () => fn(...args) };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => (timers = timers.filter((t) => t !== timer)),
+  };
+  page.start = async () => {
+    page.filter?.stop();
+    const storage = memoryStorage({ skipAds: false, skipSponsors: false });
+    page.filter = createFilter({ storage, doc, win, appOnly: true });
+    await page.filter.init();
+  };
+  page.wait = (seconds) => {
+    const end = now + seconds * 1000;
+    for (;;) {
+      const [next] = timers.filter((t) => t.at <= end).sort((a, b) => a.at - b.at);
+      if (!next) break;
+      win.clearTimeout(next);
+      now = next.at;
+      next.run();
+    }
+    now = end;
+  };
+  await page.start();
+  return page;
+}
+
+test('watchdog reloads a video once when its player never appears', async () => {
+  const page = await openVideo('');
+  page.wait(6);
+  assert.equal(page.reloads, 0);
+  page.wait(2);
+  assert.equal(page.reloads, 1);
+  await page.start(); // the reloaded page
+  page.wait(60);
+  assert.equal(page.reloads, 1, 'never twice for the same video');
+  page.filter.stop();
+});
+
+test('watchdog gives a video that is still loading time to start', async () => {
+  const loading = '<div id="movie_player"><video src="blob:https://www.youtube.com/x"></video></div>';
+
+  const slow = await openVideo(loading); // held back by YouTube, starts after 11 s
+  slow.wait(11);
+  assert.equal(slow.reloads, 0);
+  Object.defineProperty(slow.doc.querySelector('video'), 'readyState', { value: 4 });
+  slow.wait(60);
+  assert.equal(slow.reloads, 0);
+  slow.filter.stop();
+
+  const stuck = await openVideo(loading); // never starts
+  stuck.wait(19);
+  assert.equal(stuck.reloads, 0);
+  stuck.wait(2);
+  assert.equal(stuck.reloads, 1);
+  stuck.filter.stop();
+});
+
 test('sponsor skipper jumps over fetched segments and supports undo', async () => {
   const { createSponsorSkipper } = await import('../core/sponsorblock.js');
   const dom = new JSDOM('<div id="movie_player"><video></video></div>', {
