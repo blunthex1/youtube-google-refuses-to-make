@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { migrateOldFilter, sanitizeApp } from './appsettings.js';
 import { startBackground } from './background-host.js';
+import { fixScriptlets } from './scriptlets.js';
 import { checkForUpdatesManually, setupUpdater, setBeforeRestart } from './updater.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -212,11 +213,11 @@ async function loadBlocker({ force = false } = {}) {
     },
   });
   try {
-    return await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchFn, cache(false));
+    return fixScriptlets(await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchFn, cache(false)));
   } catch (err) {
     // Offline or a list server is down: fall back to the last lists we had.
     console.error('Shields: could not fetch fresh filter lists', err);
-    return ElectronBlocker.fromPrebuiltAdsAndTracking(fetchFn, cache(true));
+    return fixScriptlets(await ElectronBlocker.fromPrebuiltAdsAndTracking(fetchFn, cache(true)));
   }
 }
 
