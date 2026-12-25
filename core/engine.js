@@ -326,11 +326,14 @@ export function createFilter({ storage, doc = document, win = window, debounceMs
 
   // ---- stuck-player watchdog -------------------------------------------------
   // Sometimes, after clicking into a video, YouTube's player stays black and never loads
-  // until the page is refreshed. If the player hasn't loaded anything after a few seconds,
-  // reload once for that video (never twice, so it can't loop).
-  // Only triggers when nothing is playing after 7s.
+  // until the page is refreshed. Reload once for that video (never twice, so it can't loop):
+  //  - after NO_PLAYER_MS if there is no player, or it has nothing to play;
+  //  - after NO_PICTURE_MS if a video is loading but there is still no picture. With ads
+  //    blocked, YouTube often holds a video back for 5 to 10 s before it starts, and
+  //    reloading during that time only starts the wait again.
 
-  const WATCHDOG_MS = 7000;
+  const NO_PLAYER_MS = 7000;
+  const NO_PICTURE_MS = 20000;
   let watchdog = { vid: null, timer: null };
   function playerWatchdog() {
     const vid = win.location.pathname === '/watch' ? new URLSearchParams(win.location.search).get('v') : null;
@@ -338,7 +341,7 @@ export function createFilter({ storage, doc = document, win = window, debounceMs
     win.clearTimeout(watchdog.timer);
     watchdog = { vid, timer: null };
     if (!vid) return;
-    watchdog.timer = win.setTimeout(() => {
+    const check = (waited) => {
       if (stopped || watchdog.vid !== vid || doc.hidden) return;
       // The symptom: the player is black and nothing is playing (no media at all, or an ad
       // that never loaded, so there is no picture and the clock never moves). A video
@@ -350,6 +353,10 @@ export function createFilter({ storage, doc = document, win = window, debounceMs
       const hasMedia = video && (video.currentSrc || video.src);
       const noPicture = video && video.readyState < 2 && video.currentTime === 0;
       if (hasMedia && !noPicture) return;
+      if (hasMedia && waited < NO_PICTURE_MS) {
+        watchdog.timer = win.setTimeout(check, NO_PICTURE_MS - waited, NO_PICTURE_MS);
+        return;
+      }
       try {
         if (win.sessionStorage.getItem('aif-reloaded') === vid) return;
         win.sessionStorage.setItem('aif-reloaded', vid);
@@ -357,7 +364,8 @@ export function createFilter({ storage, doc = document, win = window, debounceMs
         return;
       }
       win.location.reload();
-    }, WATCHDOG_MS);
+    };
+    watchdog.timer = win.setTimeout(check, NO_PLAYER_MS, NO_PLAYER_MS);
   }
 
   const adSkipper = createAdSkipper({ doc, win, ...adHooks });
@@ -471,8 +479,10 @@ export function createFilter({ storage, doc = document, win = window, debounceMs
   }
 
   function start() {
+    // Watch the document, not <html>: in the app this can run before <html> exists, and
+    // observing nothing threw here and switched off everything in this file for that page.
     observer = new win.MutationObserver(() => scheduleScan());
-    observer.observe(doc.documentElement, {
+    observer.observe(doc, {
       childList: true,
       subtree: true,
       attributes: true,
